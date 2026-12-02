@@ -5,7 +5,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from backend import audit_svc, locks_svc, yarn_svc
+from backend import audit_svc, locks_svc, stubs_torque, yarn_svc
 from backend.db import row_dict, rows_dict
 from backend.rules import (
     RuleError,
@@ -119,23 +119,73 @@ def add_reading(
     tension_n: float,
     actor: str,
     source: str = "人工",
+    auto: bool = False,
 ) -> dict:
     run = get_run(conn, run_id)
     assert_run_open_for_reading(run)
     assert_tpi_sane(float(run["target_tpi"]), float(tpi_value))  # type: ignore[index]
+
+    # 外置扭矩仪空桩接通校验与正式张力写入走单一写路径、同一数据库事务：
+    # 未接通时此处直接抛错，函数在任何 INSERT 之前中止，正式读数区零新增行。
+    # 自动来源标是服务端受控口径，人工通道不得冒用，杜绝伪造来源/缓存顶替。
+    if auto:
+        # 互斥关键区：同一机次的自动张力回填在数据库写锁下串行化，
+        # 防止并发双路重序/双写。BEGIN IMMEDIATE 立即取 RESERVED 锁，
+        # 跨连接互斥可见；若调用方已开事务则沿用其事务（单一写路径、同事务）。
+        own_tx = not conn.in_transaction
+        if own_tx:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            # 闸门前置：未接通 fail-closed，绝不读取/落库任何缓存值
+            stubs_torque.assert_auto_backfill_allowed(conn)
+            # 实测值由服务端读取并覆盖客户端传入值，调用方无法用缓存顶替
+            measured = stubs_torque.read_tension(conn)
+            row = _insert_reading(
+                conn, run_id, tpi_value, measured, actor, stubs_torque.AUTO_SOURCE
+            )
+        except Exception:
+            if own_tx:
+                conn.rollback()
+            raise
+        if own_tx:
+            conn.commit()
+        return row
+
+    if source == stubs_torque.AUTO_SOURCE:
+        # 非自动通道却自报扭矩仪自动来源：属伪造自动回填，按未接通同口径拒绝
+        stubs_torque.assert_auto_backfill_allowed(conn)
+        raise RuleError("扭矩仪自动张力必须走自动回填通道，禁止手工冒充来源")
     if tension_n < 0:
         raise RuleError("张力无效")
+    return _insert_reading(conn, run_id, tpi_value, float(tension_n), actor, source or "人工")
+
+
+def _insert_reading(
+    conn: sqlite3.Connection,
+    run_id: int,
+    tpi_value: float,
+    tension_n: float,
+    actor: str,
+    source: str,
+) -> dict:
     seq_row = conn.execute(
         "SELECT COALESCE(MAX(seq),0) AS m FROM twist_readings WHERE run_id=?",
         (run_id,),
     ).fetchone()
     seq = int(seq_row["m"]) + 1
-    conn.execute(
-        "INSERT INTO twist_readings(run_id,seq,tpi_value,tension_n,captured_at,source) VALUES(?,?,?,?,?,?)",
-        (run_id, seq, float(tpi_value), float(tension_n), _now(), source),
-    )
+    try:
+        conn.execute(
+            "INSERT INTO twist_readings(run_id,seq,tpi_value,tension_n,captured_at,source) "
+            "VALUES(?,?,?,?,?,?)",
+            (run_id, seq, float(tpi_value), float(tension_n), _now(), source),
+        )
+    except sqlite3.IntegrityError as e:
+        # 并发下 UNIQUE(run_id, seq) 兜底：转成业务拒绝而非 500，保证至多一路落库
+        raise RuleError(f"机次 {run_id} 张力读数并发冲突，请重试") from e
     rid = conn.execute("SELECT last_insert_rowid() AS i").fetchone()["i"]
-    audit_svc.write(conn, actor, "add_reading", f"run:{run_id}", f"seq={seq} tpi={tpi_value}")
+    audit_svc.write(
+        conn, actor, "add_reading", f"run:{run_id}", f"seq={seq} tpi={tpi_value} src={source}"
+    )
     return row_dict(conn.execute("SELECT * FROM twist_readings WHERE id=?", (rid,)).fetchone())  # type: ignore[return-value]
 
 

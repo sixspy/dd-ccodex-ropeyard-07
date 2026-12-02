@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# 本地库（运行态数据，不入库）
+data/*.db
+**/__pycache__/
+*.pyc
+data/test_*.db
+*.db
+**/*.db
+**/*.bak
+data/*.db-shm
+data/*.db-wal

@@ -296,6 +296,7 @@ class ReadingBody(BaseModel):
     tpi_value: float
     tension_n: float
     source: str = "人工"
+    auto: bool = False
 
 
 @app.post("/api/twist/runs/{run_id}/readings")
@@ -307,7 +308,13 @@ def api_add_reading(
 ):
     u = _user(authorization, x_token, write=True)
     item = twist_svc.add_reading(
-        conn(), run_id, body.tpi_value, body.tension_n, u["username"], body.source
+        conn(),
+        run_id,
+        body.tpi_value,
+        body.tension_n,
+        u["username"],
+        body.source,
+        body.auto,
     )
     conn().commit()
     return {"ok": True, "item": item}

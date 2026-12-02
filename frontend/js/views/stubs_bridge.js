@@ -39,6 +39,10 @@ const ViewStubsBridge = {
       <div class="stat">
         <div class="k">扭矩仪</div>
         <div class="v">{{ data.torque.connected ? '已接' : '未接' }}</div>
+        <div style="margin-top:6px;font-size:0.85rem"
+             :style="{ color: data.torque.auto_backfill_allowed ? '#3fae6a' : '#d96656' }">
+          自动回填张力：{{ data.torque.auto_backfill_allowed ? '服务端准许' : '服务端禁止（未接通不得用缓存顶替）' }}
+        </div>
         <div class="row" style="margin-top:8px">
           <button class="btn" @click="setTorque(true)">接通</button>
           <button class="btn secondary" @click="setTorque(false)">断开</button>
